@@ -20,7 +20,6 @@ public class CatalogController : ControllerBase
         _logger = logger;
     }
 
-    // GET /search/{topic}
     [HttpGet("search/{topic}")]
     public IActionResult Search(string topic)
     {
@@ -29,7 +28,6 @@ public class CatalogController : ControllerBase
         return Ok(books.Select(b => new { id = b.Id, title = b.Title }));
     }
 
-    // GET /info/{id}
     [HttpGet("info/{id:int}")]
     public IActionResult Info(int id)
     {
@@ -38,7 +36,6 @@ public class CatalogController : ControllerBase
         return Ok(book);
     }
 
-    // POST /update/{id}
     public class UpdateRequest
     {
         public int? Quantity { get; set; }
@@ -53,10 +50,24 @@ public class CatalogController : ControllerBase
         var book = books.FirstOrDefault(b => b.Id == id);
         if (book == null) return NotFound("Item not found.");
 
+        // 1. Invalidate Cache على الـ Frontend قبل الكتابة (Server-Push)
+        try
+        {
+            var client = _httpClientFactory.CreateClient();
+            await client.PostAsync($"http://frontend:5000/invalidate/{id}", null);
+            _logger.LogInformation("Cache for book {Id} invalidated on frontend.", id);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError("Failed to invalidate cache: {Msg}", ex.Message);
+        }
+
+        // 2. تحديث قاعدة البيانات المحلية
         if (req.Quantity.HasValue) book.Quantity = req.Quantity.Value;
         if (req.Price.HasValue) book.Price = req.Price.Value;
         _repo.SaveAll(books);
 
+        // 3. مزامنة الـ Replica الآخر
         if (!req.Internal)
         {
             var replicaName = _config["REPLICA"] == "catalog1" ? "catalog2" : "catalog1";
@@ -76,17 +87,6 @@ public class CatalogController : ControllerBase
             {
                 _logger.LogError("Replica sync failed: {Msg}", ex.Message);
             }
-        }
-
-        try
-        {
-            var client = _httpClientFactory.CreateClient();
-            await client.PostAsync($"http://frontend:5000/invalidate/{id}", null);
-            _logger.LogInformation("Cache for book {Id} invalidated on frontend.", id);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError("Failed to invalidate cache: {Msg}", ex.Message);
         }
 
         return Ok("Item updated successfully.");

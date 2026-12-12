@@ -42,7 +42,7 @@ public class OrderController : ControllerBase
             // 1. اختر الـ Replica (Round Robin)
             var catalogUrl = GetCatalogReplica();
 
-            // 2. اقرأ معلومات الكتاب من الـ Replica المختار
+            // 2. اقرأ معلومات الكتاب
             var response = await client.GetAsync($"{catalogUrl}/info/{id}");
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
                 return NotFound(new { message = "Book not found" });
@@ -59,7 +59,7 @@ public class OrderController : ControllerBase
             {
                 var newQty = book.Quantity - 1;
 
-                // 3. حدّث نفس الـ Replica الذي قرأنا منه (هو سيزامن الـ Replica الآخر)
+                // 3. حدّث نفس الـ Replica الذي قرأنا منه
                 var updatePayload = new { quantity = newQty, price = book.Price, @internal = false };
                 await client.PostAsJsonAsync($"{catalogUrl}/update/{id}", updatePayload);
 

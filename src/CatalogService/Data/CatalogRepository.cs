@@ -27,7 +27,10 @@ public class CatalogRepository
                 "1,\"How to get a good grade in DOS in 40 minutes a day\",10,30,\"distributed systems\"",
                 "2,\"RPCs for Noobs\",10,50,\"distributed systems\"",
                 "3,\"Xen and the Art of Surviving Undergraduate School\",10,15,\"undergraduate school\"",
-                "4,\"Cooking for the Impatient Undergrad\",10,15,\"undergraduate school\""
+                "4,\"Cooking for the Impatient Undergrad\",10,15,\"undergraduate school\"",
+                "5,\"How to finish Project 3 on time\",10,25,\"project management\"",
+                "6,\"Why theory classes are so hard\",10,20,\"theory\"",
+                "7,\"Spring in the Pioneer Valley\",10,35,\"nature\""
             };
             File.WriteAllLines(_filePath, lines);
         }
