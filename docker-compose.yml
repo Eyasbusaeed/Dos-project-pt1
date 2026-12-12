@@ -1,52 +1,10 @@
-
+version: '3.8'
 
 services:
-  catalog1:
-    build:
-      context: ./src/CatalogService
-    container_name: catalog1
-    environment:
-      - ASPNETCORE_ENVIRONMENT=Development
-      - REPLICA=catalog1
-    ports:
-      - "4001:4000"
-    networks:
-      - bazar-net
-
-  catalog2:
-    build:
-      context: ./src/CatalogService
-    container_name: catalog2
-    environment:
-      - ASPNETCORE_ENVIRONMENT=Development
-      - REPLICA=catalog2
-    ports:
-      - "4002:4000"
-    networks:
-      - bazar-net
-
-  order1:
-    build:
-      context: ./src/OrderService
-    container_name: order1
-    ports:
-      - "3001:3000"
-    networks:
-      - bazar-net
-
-  order2:
-    build:
-      context: ./src/OrderService
-    container_name: order2
-    ports:
-      - "3002:3000"
-    networks:
-      - bazar-net
-
   frontend:
     build:
       context: ./src/FrontendService
-    container_name: frontend
+      dockerfile: Dockerfile
     ports:
       - "5000:5000"
     depends_on:
@@ -57,6 +15,58 @@ services:
     networks:
       - bazar-net
 
+  catalog1:
+    build:
+      context: ./src/CatalogService
+      dockerfile: Dockerfile
+    environment:
+      - REPLICA=catalog1
+      - CatalogFilePath=/app/data/catalog.csv
+    volumes:
+      - catalog1-data:/app/data
+    networks:
+      - bazar-net
+
+  catalog2:
+    build:
+      context: ./src/CatalogService
+      dockerfile: Dockerfile
+    environment:
+      - REPLICA=catalog2
+      - CatalogFilePath=/app/data/catalog.csv
+    volumes:
+      - catalog2-data:/app/data
+    networks:
+      - bazar-net
+
+  order1:
+    build:
+      context: ./src/OrderService
+      dockerfile: Dockerfile
+    environment:
+      - OrdersFilePath=/app/data/orders.csv
+    volumes:
+      - order1-data:/app/data
+    networks:
+      - bazar-net
+
+  order2:
+    build:
+      context: ./src/OrderService
+      dockerfile: Dockerfile
+    environment:
+      - OrdersFilePath=/app/data/orders.csv
+    volumes:
+      - order2-data:/app/data
+    networks:
+      - bazar-net
+
 networks:
   bazar-net:
     driver: bridge
+
+volumes:
+  catalog1-data:
+  catalog2-data:
+  order1-data:
+  order2-data:
