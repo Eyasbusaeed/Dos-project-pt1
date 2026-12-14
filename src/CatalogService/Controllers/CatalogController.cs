@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Globalization;
+using CatalogService.Models;
 using CatalogService.Data;
 using Microsoft.AspNetCore.Mvc;
 
@@ -22,9 +25,21 @@ public class CatalogController : ControllerBase
     private readonly CatalogRepository _repo;
     private readonly ILogger<CatalogController> _logger;
 
-    public CatalogController(CatalogRepository repo, ILogger<CatalogController> logger)
+    // Serialize invalidation, disk mutation and replica delivery in the same order.
+    private static readonly SemaphoreSlim Writes = new(1);
+    private static readonly SemaphoreSlim Recovery = new(1);
+    private static volatile bool _caughtUp;
+    // Primary remembers a failed delivery until a complete replay succeeds.
+    private static volatile bool _needsSync = true;
+    private readonly IHttpClientFactory _clients;
+    private readonly IConfiguration _config;
+    private bool Backup => _config["REPLICA"] == "catalog2";
+
+    public CatalogController(CatalogRepository repo, ILogger<CatalogController> logger, IHttpClientFactory clients, IConfiguration config)
     {
         _repo = repo;
+        _clients = clients;
+        _config = config;
         _logger = logger;
     }
 
@@ -44,8 +59,28 @@ public class CatalogController : ControllerBase
 
     /// <summary>GET /info/{id} - query by item. 404 if the book does not exist.</summary>
     [HttpGet("info/{id:int}")]
-    public IActionResult Info(int id)
+    public async Task<IActionResult> Info(int id)
     {
+        // A cheap primary check also detects a transient missed delivery without a restart.
+        // The backup still serves the book from its own CSV.
+        if (Backup)
+        {
+            await Recovery.WaitAsync();
+            try
+            {
+                using var sync = await _clients.CreateClient().PostAsync(
+                    $"{_config["PRIMARY_URL"]}/sync?ifNeeded={_caughtUp}", null);
+                sync.EnsureSuccessStatusCode();
+                _caughtUp = true;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+            {
+                // A previously synchronized backup can serve its snapshot during a primary outage.
+                if (!_caughtUp || ex is HttpRequestException { StatusCode: not null })
+                    return StatusCode(503, new { message = "Backup recovering" });
+            }
+            finally { Recovery.Release(); }
+        }
         var book = _repo.GetById(id);
         if (book == null)
         {
@@ -63,7 +98,10 @@ public class CatalogController : ControllerBase
     /// </summary>
     [HttpPut("update/{id:int}")]
     [HttpPost("update/{id:int}")]
-    public IActionResult Update(int id, [FromBody] UpdateRequest req)
+    public Task<IActionResult> Update(int id, [FromBody] UpdateRequest req) =>
+        Write(id, req, () => ApplyUpdate(id, req));
+
+    private IActionResult ApplyUpdate(int id, UpdateRequest req)
     {
         if (req.Price == null && req.Quantity == null && req.Delta == null)
             return BadRequest(new { message = "Provide at least one of: price, quantity, delta" });
@@ -76,14 +114,14 @@ public class CatalogController : ControllerBase
         var (found, changed, book) = _repo.Update(id, b =>
         {
             // Compute the resulting stock first so nothing is modified if it would go negative.
-            int newQty = req.Quantity ?? b.Quantity;
+            long newQty = req.Quantity ?? b.Quantity;
             if (req.Delta.HasValue) newQty += req.Delta.Value;
-            if (newQty < 0)
+            if (newQty is < 0 or > int.MaxValue)
             {
-                error = $"Update would make stock negative (would be {newQty})";
+                error = $"Stock is outside the supported range (would be {newQty})";
                 return false;
             }
-            b.Quantity = newQty;
+            b.Quantity = (int)newQty;
             if (req.Price.HasValue) b.Price = req.Price.Value;
             return true;
         });
@@ -110,7 +148,10 @@ public class CatalogController : ControllerBase
     /// repository lock, so concurrent purchases can never oversell. 409 when out of stock.
     /// </summary>
     [HttpPost("decrement/{id:int}")]
-    public IActionResult Decrement(int id)
+    public Task<IActionResult> Decrement(int id) =>
+        Write(id, null, () => ApplyDecrement(id));
+
+    private IActionResult ApplyDecrement(int id)
     {
         var (found, changed, book) = _repo.Update(id, b =>
         {
@@ -133,5 +174,111 @@ public class CatalogController : ControllerBase
         var after = new { id = book!.Id, title = book.Title, quantity = book.Quantity, price = book.Price, topic = book.Topic };
         _logger.LogInformation("POST /decrement/{Id} -> stock decremented, item now:\n{Json}", id, Pretty(after));
         return Ok(after);
+    }
+
+    // The backup only applies full snapshots received from its primary.
+    [HttpPost("replicate/{id:int}")]
+    public IActionResult Replicate(int id, Book state)
+    {
+        if (!Backup || state.Id != id) return BadRequest();
+        var result = _repo.Update(id, book =>
+        {
+            book.Title = state.Title;
+            book.Topic = state.Topic;
+            book.Quantity = state.Quantity;
+            book.Price = state.Price;
+            return true;
+        });
+        return result.Found ? NoContent() : NotFound();
+    }
+
+    // A returning backup asks the primary to replay a snapshot under the normal write gate.
+    [HttpPost("sync")]
+    public async Task<IActionResult> Sync(bool ifNeeded = false)
+    {
+        if (Backup) return BadRequest();
+        if (ifNeeded && !_needsSync) return NoContent(); // Healthy backups need no disk access here.
+        await Writes.WaitAsync();
+        try
+        {
+            var client = _clients.CreateClient();
+            foreach (var book in _repo.GetAll()) await Push(client, book);
+            _needsSync = false;
+            return NoContent();
+        }
+        finally { Writes.Release(); }
+    }
+
+    private async Task Push(HttpClient client, Book book)
+    {
+        using var response = await client.PostAsJsonAsync($"{_config["PEER_URL"]}/replicate/{book.Id}", book);
+        response.EnsureSuccessStatusCode();
+    }
+
+    private async Task<IActionResult> Write(int id, UpdateRequest? body, Func<IActionResult> apply)
+    {
+        var client = _clients.CreateClient();
+        if (Backup)
+        {
+            // Preserve status, JSON and invalidation timing across the forwarding hop.
+            using var request = new HttpRequestMessage(new HttpMethod(Request.Method), $"{_config["PRIMARY_URL"]}{Request.Path}");
+            if (body != null) request.Content = JsonContent.Create(body);
+            try
+            {
+                using var upstream = await client.SendAsync(request);
+                if (upstream.Headers.TryGetValues("X-Invalidate-Ms", out var timing))
+                    Response.Headers["X-Invalidate-Ms"] = timing.First();
+                return new ContentResult { StatusCode = (int)upstream.StatusCode, ContentType = "application/json",
+                    Content = await upstream.Content.ReadAsStringAsync() };
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+            {
+                return StatusCode(503, new { message = "Catalog primary unavailable" });
+            }
+        }
+
+        await Writes.WaitAsync();
+        try
+        {
+            var url = $"{_config["FRONTEND_URL"]}/invalidate/{id}";
+            var elapsed = Stopwatch.StartNew();
+            // Suspend cache fills until replication finishes; concurrent reads can still proceed.
+            using var invalidated = await client.PostAsync(url + "?phase=begin", null);
+            invalidated.EnsureSuccessStatusCode();
+            elapsed.Stop();
+            Response.Headers["X-Invalidate-Ms"] = elapsed.Elapsed.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture);
+            try
+            {
+                var result = apply();
+                if (result is OkObjectResult)
+                {
+                    try { await Push(client, _repo.GetById(id)!); }
+                    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+                    {
+                        _needsSync = true;
+                        _logger.LogWarning(ex, "Backup missed update for {Id}", id);
+                    }
+                }
+                return result;
+            }
+            finally
+            {
+                // A failed completion leaves this item uncached, which is safe to read.
+                try
+                {
+                    using var done = await client.PostAsync(url + "?phase=end", null);
+                    done.EnsureSuccessStatusCode();
+                }
+                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Could not resume cache fills for {Id}", id);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            return StatusCode(503, new { message = "Cache invalidation unavailable" });
+        }
+        finally { Writes.Release(); }
     }
 }
