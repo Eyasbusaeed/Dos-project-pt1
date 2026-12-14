@@ -24,18 +24,12 @@ public class CatalogRepository
         EnsureFileExists();
     }
 
-    /// <summary>Creates the data file with the four initial books if it does not exist yet.</summary>
+    /// <summary>Creates the data file with the missing seed books and preserves existing inventory.</summary>
     private void EnsureFileExists()
     {
         var dir = Path.GetDirectoryName(_filePath);
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
             Directory.CreateDirectory(dir);
-
-        if (File.Exists(_filePath))
-        {
-            _logger.LogInformation("Using existing catalog data file {Path}", _filePath);
-            return;
-        }
 
         var initial = new List<Book>
         {
@@ -43,9 +37,17 @@ public class CatalogRepository
             new() { Id = 2, Title = "RPCs for Noobs", Quantity = 10, Price = 50, Topic = "distributed systems" },
             new() { Id = 3, Title = "Xen and the Art of Surviving Undergraduate School", Quantity = 10, Price = 15, Topic = "undergraduate school" },
             new() { Id = 4, Title = "Cooking for the Impatient Undergrad", Quantity = 10, Price = 15, Topic = "undergraduate school" },
+            new() { Id = 5, Title = "How to finish Project 3 on time", Quantity = 10, Price = 25, Topic = "project management" },
+            new() { Id = 6, Title = "Why theory classes are so hard", Quantity = 10, Price = 20, Topic = "theory" },
+            new() { Id = 7, Title = "Spring in the Pioneer Valley", Quantity = 10, Price = 35, Topic = "nature" },
         };
-        lock (_lock) Write(initial);
-        _logger.LogInformation("Created new catalog data file {Path} with {Count} books", _filePath, initial.Count);
+        // Merge by ID so a restart preserves prices and quantities on an older volume.
+        var books = File.Exists(_filePath) ? Read() : new List<Book>();
+        var missing = initial.Where(seed => books.All(book => book.Id != seed.Id)).ToList();
+        if (missing.Count == 0) return;
+        books.AddRange(missing);
+        Write(books);
+        _logger.LogInformation("Seeded catalog data file {Path} with {Count} books", _filePath, initial.Count);
     }
 
     /// <summary>Returns a snapshot of all books.</summary>
