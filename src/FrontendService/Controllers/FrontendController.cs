@@ -49,6 +49,17 @@ public class FrontendController : ControllerBase
         return Forward(HttpMethod.Post, $"{_orderUrl}/purchase/{id}", "order");
     }
 
+    /// <summary>Re-indents a JSON body for the log; leaves non-JSON text as it is.</summary>
+    private static string PrettyBody(string body)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(body);
+            return System.Text.Json.JsonSerializer.Serialize(doc.RootElement, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        }
+        catch (System.Text.Json.JsonException) { return body; }
+    }
+
     /// <summary>Sends the request to a backend and relays its status code and JSON body.</summary>
     private async Task<IActionResult> Forward(HttpMethod method, string url, string backend)
     {
@@ -57,7 +68,7 @@ public class FrontendController : ControllerBase
             var client = _httpClientFactory.CreateClient();
             using var response = await client.SendAsync(new HttpRequestMessage(method, url));
             var body = await response.Content.ReadAsStringAsync();
-            _logger.LogInformation("{Backend} answered {Status}", backend, (int)response.StatusCode);
+            _logger.LogInformation("{Backend} answered {Status}:\n{Json}", backend, (int)response.StatusCode, PrettyBody(body));
             return new ContentResult
             {
                 StatusCode = (int)response.StatusCode,

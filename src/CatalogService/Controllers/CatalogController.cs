@@ -28,13 +28,18 @@ public class CatalogController : ControllerBase
         _logger = logger;
     }
 
+    // Pretty JSON for log output, so the console shows the actual data like the client sees it.
+    private static readonly System.Text.Json.JsonSerializerOptions LogJson = new(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static string Pretty(object o) => System.Text.Json.JsonSerializer.Serialize(o, LogJson);
+
     /// <summary>GET /search/{topic} - query by subject. Returns [{id,title}], empty list if none.</summary>
     [HttpGet("search/{topic}")]
     public IActionResult Search(string topic)
     {
         var books = _repo.GetByTopic(topic);
-        _logger.LogInformation("GET /search/{Topic} -> {Count} result(s)", topic, books.Count);
-        return Ok(books.Select(b => new { id = b.Id, title = b.Title }));
+        var results = books.Select(b => new { id = b.Id, title = b.Title }).ToList();
+        _logger.LogInformation("GET /search/{Topic} -> {Count} result(s). Search results:\n{Json}", topic, books.Count, Pretty(results));
+        return Ok(results);
     }
 
     /// <summary>GET /info/{id} - query by item. 404 if the book does not exist.</summary>
@@ -47,8 +52,9 @@ public class CatalogController : ControllerBase
             _logger.LogWarning("GET /info/{Id} -> 404 not found", id);
             return NotFound(new { message = $"Book {id} not found" });
         }
-        _logger.LogInformation("GET /info/{Id} -> {Title} (qty {Qty}, price {Price})", id, book.Title, book.Quantity, book.Price);
-        return Ok(new { id = book.Id, title = book.Title, quantity = book.Quantity, price = book.Price, topic = book.Topic });
+        var item = new { id = book.Id, title = book.Title, quantity = book.Quantity, price = book.Price, topic = book.Topic };
+        _logger.LogInformation("GET /info/{Id} -> Item found:\n{Json}", id, Pretty(item));
+        return Ok(item);
     }
 
     /// <summary>
@@ -93,9 +99,10 @@ public class CatalogController : ControllerBase
             return BadRequest(new { message = error });
         }
 
-        _logger.LogInformation("UPDATE /update/{Id} (price={Price}, quantity={Qty}, delta={Delta}) -> qty {NewQty}, price {NewPrice}",
-            id, req.Price, req.Quantity, req.Delta, book!.Quantity, book.Price);
-        return Ok(new { id = book.Id, title = book.Title, quantity = book.Quantity, price = book.Price, topic = book.Topic });
+        var updated = new { id = book!.Id, title = book.Title, quantity = book.Quantity, price = book.Price, topic = book.Topic };
+        _logger.LogInformation("UPDATE /update/{Id} (price={Price}, quantity={Qty}, delta={Delta}) -> Item updated:\n{Json}",
+            id, req.Price, req.Quantity, req.Delta, Pretty(updated));
+        return Ok(updated);
     }
 
     /// <summary>
@@ -123,7 +130,8 @@ public class CatalogController : ControllerBase
             return Conflict(new { message = "Book out of stock", id = book.Id, title = book.Title, quantity = book.Quantity });
         }
 
-        _logger.LogInformation("POST /decrement/{Id} -> {Title}, remaining stock {Qty}", id, book!.Title, book.Quantity);
-        return Ok(new { id = book.Id, title = book.Title, quantity = book.Quantity, price = book.Price, topic = book.Topic });
+        var after = new { id = book!.Id, title = book.Title, quantity = book.Quantity, price = book.Price, topic = book.Topic };
+        _logger.LogInformation("POST /decrement/{Id} -> stock decremented, item now:\n{Json}", id, Pretty(after));
+        return Ok(after);
     }
 }

@@ -24,6 +24,10 @@ public class OrderController : ControllerBase
         _catalogUrl = (config["CATALOG_URL"] ?? "http://catalog:4000").TrimEnd('/');
     }
 
+    // Pretty JSON for log output, so the console shows the actual data like the client sees it.
+    private static readonly System.Text.Json.JsonSerializerOptions LogJson = new(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static string Pretty(object o) => System.Text.Json.JsonSerializer.Serialize(o, LogJson);
+
     /// <summary>
     /// POST /purchase/{id}. Looks the book up in the catalog (404 if unknown), then asks the catalog
     /// to atomically decrement its stock. If the catalog answers 409 the purchase fails (out of stock).
@@ -46,6 +50,7 @@ public class OrderController : ControllerBase
             infoResp.EnsureSuccessStatusCode();
             var book = await infoResp.Content.ReadFromJsonAsync<BookInfo>();
             if (book == null) throw new InvalidOperationException("Empty response from catalog");
+            _logger.LogInformation("Book fetched from catalog:\n{Json}", Pretty(book));
 
             // Step 2: atomic check-and-decrement inside the catalog (no read-then-write race here).
             var decResp = await client.PostAsync($"{_catalogUrl}/decrement/{id}", null);
@@ -53,6 +58,7 @@ public class OrderController : ControllerBase
             if (decResp.StatusCode == HttpStatusCode.Conflict)
             {
                 var failed = _orders.Add(book.Id, book.Title, book.Price, "failed");
+                _logger.LogInformation("Order saved:\n{Json}", Pretty(failed));
                 _logger.LogWarning("Order {OrderId} failed: '{Title}' is out of stock", failed.OrderId, book.Title);
                 return Conflict(new { message = "Book out of stock", orderId = failed.OrderId, title = book.Title });
             }
@@ -61,6 +67,7 @@ public class OrderController : ControllerBase
             decResp.EnsureSuccessStatusCode();
 
             var order = _orders.Add(book.Id, book.Title, book.Price, "succeeded");
+            _logger.LogInformation("Order saved:\n{Json}", Pretty(order));
             _logger.LogInformation("bought book {Title}", book.Title);
             return Ok(new { message = "Book purchased successfully", orderId = order.OrderId, title = book.Title });
         }
