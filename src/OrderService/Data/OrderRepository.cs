@@ -38,24 +38,45 @@ public class OrderRepository
         {
             var order = new Order
             {
-                OrderId = ++_lastId,
+                OrderId = _lastId + 1,
                 TimestampUtc = DateTime.UtcNow,
                 BookId = bookId,
                 Title = title,
                 Price = price,
                 Status = status,
             };
-            var line = string.Join(",",
-                order.OrderId.ToString(CultureInfo.InvariantCulture),
-                order.TimestampUtc.ToString("o", CultureInfo.InvariantCulture),
-                order.BookId.ToString(CultureInfo.InvariantCulture),
-                "\"" + order.Title.Replace("\"", "\"\"") + "\"",
-                order.Price.ToString(CultureInfo.InvariantCulture),
-                order.Status);
-            File.AppendAllText(_filePath, line + "\n");
+            Persist(order);
             return order;
         }
     }
+
+    // Replays preserve the original ID and timestamp; duplicate deliveries are harmless.
+    public bool ApplyReplica(Order order)
+    {
+        lock (_lock)
+        {
+            if (order.OrderId <= _lastId) return true;
+            if (order.OrderId != _lastId + 1) return false;
+            Persist(order);
+            return true;
+        }
+    }
+
+    private void Persist(Order order)
+    {
+        var line = string.Join(",",
+            order.OrderId.ToString(CultureInfo.InvariantCulture),
+            order.TimestampUtc.ToString("o", CultureInfo.InvariantCulture),
+            order.BookId.ToString(CultureInfo.InvariantCulture),
+            "\"" + order.Title.Replace("\"", "\"\"") + "\"",
+            order.Price.ToString(CultureInfo.InvariantCulture),
+            order.Status);
+        File.AppendAllText(_filePath, line + "\n");
+        _lastId = order.OrderId; // Advance only after the complete row reaches disk.
+    }
+
+    // Catch-up starts immediately after the last persisted ID.
+    public int LastId { get { lock (_lock) return _lastId; } }
 
     public List<Order> GetAll()
     {
