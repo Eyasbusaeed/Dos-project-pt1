@@ -1,52 +1,68 @@
-# Bazar.com - exactly three containers: catalog, order, frontend.
 services:
-  catalog:
-    build:
-      context: ./src/CatalogService
-    container_name: catalog
+  catalog1:
+    build: ./src/CatalogService
+    container_name: catalog1
+    ports: ["4001:4000"]
+    networks: [bazar-net]
+    volumes: ["catalog-data:/app/data"]
     environment:
-      - CatalogFilePath=/app/data/catalog.csv
-    ports:
-      - "4000:4000"
-    volumes:
-      - catalog-data:/app/data      # catalog.csv survives container restarts
-    networks:
-      - bazar-net
-
-  order:
-    build:
-      context: ./src/OrderService
-    container_name: order
+      REPLICA: catalog1
+      PRIMARY_URL: http://catalog1:4000
+      PEER_URL: http://catalog2:4000
+      FRONTEND_URL: http://frontend:5000
+  catalog2:
+    build: ./src/CatalogService
+    container_name: catalog2
+    ports: ["4002:4000"]
+    networks: [bazar-net]
+    volumes: ["catalog2-data:/app/data"]
     environment:
-      - CATALOG_URL=http://catalog:4000
-      - OrdersFilePath=/app/data/orders.csv
-    ports:
-      - "3000:3000"
-    volumes:
-      - order-data:/app/data        # orders.csv survives container restarts
-    depends_on:
-      - catalog
-    networks:
-      - bazar-net
-
+      REPLICA: catalog2
+      PRIMARY_URL: http://catalog1:4000
+      PEER_URL: http://catalog1:4000
+      FRONTEND_URL: http://frontend:5000
+    depends_on: [catalog1]
+  order1:
+    build: ./src/OrderService
+    container_name: order1
+    ports: ["3001:3000"]
+    networks: [bazar-net]
+    volumes: ["order-data:/app/data"]
+    environment:
+      REPLICA: order1
+      PRIMARY_URL: http://order1:3000
+      PEER_URL: http://order2:3000
+      CATALOG_URL: http://catalog1:4000
+    depends_on: [catalog1]
+  order2:
+    build: ./src/OrderService
+    container_name: order2
+    ports: ["3002:3000"]
+    networks: [bazar-net]
+    volumes: ["order2-data:/app/data"]
+    environment:
+      REPLICA: order2
+      PRIMARY_URL: http://order1:3000
+      PEER_URL: http://order1:3000
+      CATALOG_URL: http://catalog1:4000
+    depends_on: [order1]
   frontend:
-    build:
-      context: ./src/FrontendService
+    build: ./src/FrontendService
     container_name: frontend
+    ports: ["5000:5000"]
+    networks: [bazar-net]
     environment:
-      - CATALOG_URL=http://catalog:4000
-      - ORDER_URL=http://order:3000
-    ports:
-      - "5000:5000"
-    depends_on:
-      - catalog
-      - order
-    networks:
-      - bazar-net
+      CACHE_CAPACITY: ${CACHE_CAPACITY:-100}
+      CATALOG_URL: http://catalog1:4000,http://catalog2:4000
+      ORDER_URL: http://order1:3000,http://order2:3000
+    depends_on: [catalog1, catalog2, order1, order2]
 
+# The primaries reuse the Lab 1 volumes; backups have independent CSV files.
 volumes:
   catalog-data:
+  catalog2-data:
   order-data:
+  order2-data:
 
 networks:
   bazar-net:
