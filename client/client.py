@@ -10,12 +10,13 @@ Usage:
 
 Base URLs (flags or environment variables):
     --frontend / FRONTEND_URL   default http://localhost:5000
-    --catalog  / CATALOG_URL    default http://localhost:4000   (restock and demo checks only)
+    --catalog  / CATALOG_URL    default http://localhost:4001   (restock and demo checks only)
 """
 import argparse
 import json
 import os
 import sys
+import time
 import threading
 import urllib.error
 import urllib.parse
@@ -23,7 +24,7 @@ import urllib.request
 from datetime import datetime
 
 FRONTEND = "http://localhost:5000"
-CATALOG = "http://localhost:4000"
+CATALOG = "http://localhost:4001"
 
 
 def log(msg):
@@ -40,24 +41,32 @@ def call(method, url):
 
 
 def call_json(method, url, payload):
+    status, body, _, _ = timed_call(method, url, payload)
+    return status, body
+
+
+def timed_call(method, url, payload=None):
+    """Measure the HTTP round trip including reading the body, and retain response headers."""
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     if data is not None:
         req.add_header("Content-Type", "application/json")
     elif method == "POST":
         req.add_header("Content-Length", "0")
+    started = time.perf_counter()
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            status, body = resp.status, resp.read()
+            status, body, headers = resp.status, resp.read(), resp.headers
     except urllib.error.HTTPError as e:
-        status, body = e.code, e.read()
+        status, body, headers = e.code, e.read(), e.headers
     except (urllib.error.URLError, OSError) as e:
         log(f"ERROR: cannot reach {url}: {e}")
-        return None, None
+        return None, None, {}, (time.perf_counter() - started) * 1000
+    elapsed = (time.perf_counter() - started) * 1000
     try:
-        return status, json.loads(body) if body else None
+        return status, json.loads(body) if body else None, headers, elapsed
     except ValueError:
-        return status, {"message": body.decode(errors="replace")}
+        return status, {"message": body.decode(errors="replace")}, headers, elapsed
 
 
 # ---------------------------------------------------------------- commands
@@ -134,7 +143,7 @@ def cmd_demo():
     cmd_search("undergraduate school")
 
     banner("2. Info on every book")
-    for i in (1, 2, 3, 4):
+    for i in range(1, 8):
         cmd_info(i)
 
     banner("3. Purchases")
@@ -187,8 +196,46 @@ def cmd_demo():
     print(f"  failed (no stock): {workers - successes}")
     print(f"  final stock      : {final}")
     ok = successes == available and final == 0
-    print(f"  RESULT           : {'PASS - no overselling, stock never negative' if ok else 'FAIL'}\n")
+    print(f"  RESULT: {'PASS - no overselling, stock never negative' if ok else 'FAIL'}\n")
     return ok
+
+
+def cache_demo():
+    # The concurrency demo exhausts book 1, so replenish it before this sequence if needed.
+    status, book = call("GET", f"{CATALOG}/info/1")
+    if status != 200 or (book["quantity"] == 0 and not cmd_restock(1, 1)):
+        return False
+    if call("POST", f"{FRONTEND}/cache/clear")[0] != 204:
+        return False
+    before = max(1, book["quantity"])
+    for method, path, expected, quantity in [
+        ("GET", "info/1", "MISS", before), ("GET", "info/1", "HIT", before),
+        ("POST", "purchase/1", None, None), ("GET", "info/1", "MISS", before - 1),
+        ("GET", "info/1", "HIT", before - 1),
+    ]:
+        status, body, headers, ms = timed_call(method, f"{FRONTEND}/{path}")
+        label = headers.get("X-Cache")
+        print(f"{method} {path} HTTP {status} X-Cache={label or '-'} {ms:.3f} ms {body}")
+        if status != 200 or label != expected or (quantity is not None and body["quantity"] != quantity):
+            return False
+    return True
+
+
+def replicas():
+    # Compare complete payloads as well as printing human-readable stock and order counts.
+    for path, ports in [("info/1", (4001, 4002)), ("orders", (3001, 3002))]:
+        copies = []
+        for port in ports:
+            name = {4001: "CATALOG1", 4002: "CATALOG2", 3001: "ORDER1", 3002: "ORDER2"}[port]
+            base = os.getenv(name + "_URL", f"http://localhost:{port}").rstrip("/")
+            status, body = call("GET", f"{base}/{path}")
+            if status != 200:
+                return False
+            copies.append(body)
+            print(f"{name} {base}/{path}: {body if path != 'orders' else str(len(body)) + ' orders'}")
+        if copies[0] != copies[1]:
+            return False
+    return True
 
 
 def main():
@@ -204,6 +251,8 @@ def main():
     r.add_argument("id")
     r.add_argument("n")
     sub.add_parser("demo")
+    sub.add_parser("cache-demo")
+    sub.add_parser("replicas")
     a = p.parse_args()
 
     FRONTEND, CATALOG = a.frontend.rstrip("/"), a.catalog.rstrip("/")
@@ -215,6 +264,10 @@ def main():
         ok = cmd_purchase(a.id)
     elif a.cmd == "restock":
         ok = cmd_restock(a.id, a.n)
+    elif a.cmd == "cache-demo":
+        ok = cache_demo()
+    elif a.cmd == "replicas":
+        ok = replicas()
     else:
         ok = cmd_demo()
     sys.exit(0 if ok else 1)
