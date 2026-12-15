@@ -1,62 +1,76 @@
-using System.Collections.Concurrent;
-using FrontendService.Models;
-
 namespace FrontendService.Services;
 
-public class CacheService
-{
-    private const int MaxCapacity = 100;
-    private readonly ConcurrentDictionary<int, BookInfo> _cache = new();
-    private readonly LinkedList<int> _lruList = new();
-    private readonly object _lock = new();
+// Both search arrays and info objects retain their original JSON on a cache hit.
+public record CachedResponse(string Json, string Replica);
 
-    public BookInfo? Get(int id)
+public class CacheService(IConfiguration config)
+{
+    private readonly int _capacity = Math.Max(1, config.GetValue("CACHE_CAPACITY", 100));
+    private readonly Dictionary<string, CachedResponse> _entries = new();
+    private readonly LinkedList<string> _lru = new();
+    private readonly HashSet<string> _writing = new();
+    private readonly object _lock = new();
+    private long _generation, _hits, _misses;
+
+    public CachedResponse? Get(string key, out long generation)
     {
         lock (_lock)
         {
-            if (_cache.TryGetValue(id, out var book))
+            generation = _generation;
+            if (_entries.TryGetValue(key, out var entry))
             {
-                _lruList.Remove(id);
-                _lruList.AddFirst(id);
-                return book;
+                _hits++;
+                _lru.Remove(key);
+                _lru.AddFirst(key);
+                return entry;
             }
+            _misses++;
             return null;
         }
     }
 
-    public void Put(int id, BookInfo book)
+    public void Put(string key, CachedResponse entry, long generation)
     {
         lock (_lock)
         {
-            if (_cache.ContainsKey(id))
+            // Drop in-flight fills that crossed an invalidation or clear.
+            if (generation != _generation || _writing.Contains(key)) return;
+            _entries[key] = entry;
+            _lru.Remove(key);
+            _lru.AddFirst(key);
+            if (_entries.Count > _capacity)
             {
-                _cache[id] = book;
-                _lruList.Remove(id);
-                _lruList.AddFirst(id);
-                return;
+                _entries.Remove(_lru.Last!.Value);
+                _lru.RemoveLast();
             }
-
-            if (_cache.Count >= MaxCapacity)
-            {
-                var last = _lruList.Last;
-                if (last != null)
-                {
-                    _lruList.RemoveLast();
-                    _cache.TryRemove(last.Value, out _);
-                }
-            }
-
-            _cache[id] = book;
-            _lruList.AddFirst(id);
         }
     }
 
-    public void Invalidate(int id)
+    public void Invalidate(string key, string? phase)
     {
         lock (_lock)
         {
-            _cache.TryRemove(id, out _);
-            _lruList.Remove(id);
+            _generation++;
+            _entries.Remove(key);
+            _lru.Remove(key);
+            if (phase == "begin") _writing.Add(key);
+            if (phase == "end") _writing.Remove(key);
         }
+    }
+
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _generation++;
+            _entries.Clear();
+            _lru.Clear();
+        }
+    }
+
+    // Counters span the process lifetime, including explicit clears.
+    public object Stats()
+    {
+        lock (_lock) return new { count = _entries.Count, capacity = _capacity, hits = _hits, misses = _misses };
     }
 }

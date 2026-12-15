@@ -1,85 +1,86 @@
 using System.Net;
+using System.Net.Sockets;
+using FrontendService.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace FrontendService.Controllers;
 
-/// <summary>
-/// Thin gateway: search and info go to the catalog service, purchase goes to the order service.
-/// Status codes and JSON bodies from the backends are passed through unchanged.
-/// </summary>
 [ApiController]
-[Route("/")]
-public class FrontendController : ControllerBase
+public class FrontendController(CacheService cache, IHttpClientFactory clients, IConfiguration config,
+    ILogger<FrontendController> logger) : ControllerBase
 {
-    private readonly IHttpClientFactory _httpClientFactory;
-    private readonly ILogger<FrontendController> _logger;
-    private readonly string _catalogUrl;
-    private readonly string _orderUrl;
+    // Independent counters balance catalog misses and purchases under concurrency.
+    private static int _catalogIndex = -1, _orderIndex = -1;
 
-    public FrontendController(IHttpClientFactory hf, IConfiguration config, ILogger<FrontendController> logger)
-    {
-        _httpClientFactory = hf;
-        _logger = logger;
-        // Backend locations come from environment variables (set in docker-compose.yml).
-        _catalogUrl = (config["CATALOG_URL"] ?? "http://catalog:4000").TrimEnd('/');
-        _orderUrl = (config["ORDER_URL"] ?? "http://order:3000").TrimEnd('/');
-    }
+    [HttpGet("/info/{id:int}")]
+    public Task<IActionResult> Info(int id) => Read($"info/{id}", $"info/{id}");
 
-    /// <summary>GET /search/{topic} -> catalog GET /search/{topic}</summary>
-    [HttpGet("search/{topic}")]
-    public Task<IActionResult> Search(string topic)
-    {
-        _logger.LogInformation("GET /search/{Topic} -> catalog", topic);
-        return Forward(HttpMethod.Get, $"{_catalogUrl}/search/{Uri.EscapeDataString(topic)}", "catalog");
-    }
+    // Titles, IDs and topic membership never change, so stock writes only invalidate info.
+    [HttpGet("/search/{topic}")]
+    public Task<IActionResult> Search(string topic) =>
+        Read($"search/{topic.ToLowerInvariant()}", $"search/{Uri.EscapeDataString(topic)}");
 
-    /// <summary>GET /info/{id} -> catalog GET /info/{id}</summary>
-    [HttpGet("info/{id:int}")]
-    public Task<IActionResult> Info(int id)
+    private async Task<IActionResult> Read(string key, string path)
     {
-        _logger.LogInformation("GET /info/{Id} -> catalog", id);
-        return Forward(HttpMethod.Get, $"{_catalogUrl}/info/{id}", "catalog");
-    }
-
-    /// <summary>POST /purchase/{id} -> order POST /purchase/{id}</summary>
-    [HttpPost("purchase/{id:int}")]
-    public Task<IActionResult> Purchase(int id)
-    {
-        _logger.LogInformation("POST /purchase/{Id} -> order", id);
-        return Forward(HttpMethod.Post, $"{_orderUrl}/purchase/{id}", "order");
-    }
-
-    /// <summary>Re-indents a JSON body for the log; leaves non-JSON text as it is.</summary>
-    private static string PrettyBody(string body)
-    {
-        try
+        var entry = cache.Get(key, out var generation);
+        Response.Headers["X-Cache"] = entry == null ? "MISS" : "HIT";
+        if (entry != null)
         {
-            using var doc = System.Text.Json.JsonDocument.Parse(body);
-            return System.Text.Json.JsonSerializer.Serialize(doc.RootElement, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+            logger.LogInformation("CACHE HIT {Key} from {Replica}", key, entry.Replica);
+            return Content(entry.Json, "application/json");
         }
-        catch (System.Text.Json.JsonException) { return body; }
+        logger.LogInformation("CACHE MISS {Key}", key);
+        return await Forward(path, key, generation);
     }
 
-    /// <summary>Sends the request to a backend and relays its status code and JSON body.</summary>
-    private async Task<IActionResult> Forward(HttpMethod method, string url, string backend)
+    [HttpPost("/purchase/{id:int}")]
+    public Task<IActionResult> Purchase(int id) => Forward($"purchase/{id}", null, 0);
+
+    private async Task<IActionResult> Forward(string path, string? key, long generation)
     {
-        try
+        bool purchase = key == null;
+        var urls = (purchase ? config["ORDER_URL"] ?? "http://order1:3000,http://order2:3000"
+            : config["CATALOG_URL"] ?? "http://catalog1:4000,http://catalog2:4000")
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        uint start = (uint)(purchase ? Interlocked.Increment(ref _orderIndex) : Interlocked.Increment(ref _catalogIndex));
+        var client = clients.CreateClient();
+        for (uint i = 0; i < urls.Length; i++)
         {
-            var client = _httpClientFactory.CreateClient();
-            using var response = await client.SendAsync(new HttpRequestMessage(method, url));
-            var body = await response.Content.ReadAsStringAsync();
-            _logger.LogInformation("{Backend} answered {Status}:\n{Json}", backend, (int)response.StatusCode, PrettyBody(body));
-            return new ContentResult
+            var replica = urls[(start + i) % (uint)urls.Length];
+            try
             {
-                StatusCode = (int)response.StatusCode,
-                ContentType = "application/json",
-                Content = body,
-            };
+                using var request = new HttpRequestMessage(purchase ? HttpMethod.Post : HttpMethod.Get, $"{replica}/{path}");
+                using var response = await client.SendAsync(request);
+                if (!purchase && response.StatusCode == HttpStatusCode.ServiceUnavailable) continue;
+                var json = await response.Content.ReadAsStringAsync();
+                if (key != null && response.IsSuccessStatusCode)
+                    cache.Put(key, new CachedResponse(json, replica), generation);
+                logger.LogInformation("{Path} served by {Replica}", path, replica);
+                return new ContentResult { Content = json, ContentType = "application/json", StatusCode = (int)response.StatusCode };
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+            {
+                logger.LogWarning(ex, "{Replica} unavailable for {Path}", replica, path);
+                // Only replay a purchase when the connection failed before delivery.
+                if (purchase && ex.InnerException is not SocketException { SocketErrorCode:
+                    SocketError.ConnectionRefused or SocketError.HostNotFound or SocketError.TryAgain or
+                    SocketError.HostUnreachable or SocketError.NetworkUnreachable }) break;
+            }
         }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogError("{Backend} service unreachable: {Msg}", backend, ex.Message);
-            return StatusCode((int)HttpStatusCode.ServiceUnavailable, new { message = $"{backend} service unavailable" });
-        }
+        return StatusCode(503, new { message = "Upstream unavailable" });
     }
+
+    [HttpPost("/invalidate/{id:int}")]
+    public IActionResult Invalidate(int id, string? phase)
+    {
+        cache.Invalidate($"info/{id}", phase);
+        logger.LogInformation("CACHE INVALIDATE {Id} {Phase}", id, phase);
+        return NoContent();
+    }
+
+    [HttpPost("/cache/clear")]
+    public IActionResult Clear() { cache.Clear(); return NoContent(); }
+
+    [HttpGet("/cache/stats")]
+    public IActionResult Stats() => Ok(cache.Stats());
 }
