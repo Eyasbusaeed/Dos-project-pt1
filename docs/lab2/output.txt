@@ -1,0 +1,218 @@
+Published services on 127.0.0.1. Captured from the nested project.
+$ C:\Python314\python.exe -B client/client.py demo
+
+======================================================================
+  1. Search by topic
+======================================================================
+[17:43:29.093] GET http://127.0.0.1:5000/search/distributed systems
+
+  Books about 'distributed systems':
+    ID   Title
+    --   --------------------------------------------------
+    1    How to get a good grade in DOS in 40 minutes a day
+    2    RPCs for Noobs
+
+[17:43:29.125] GET http://127.0.0.1:5000/search/undergraduate school
+
+  Books about 'undergraduate school':
+    ID   Title
+    --   --------------------------------------------------
+    3    Xen and the Art of Surviving Undergraduate School
+    4    Cooking for the Impatient Undergrad
+
+
+======================================================================
+  2. Info on every book
+======================================================================
+[17:43:29.155] GET http://127.0.0.1:5000/info/1
+
+  Book #1
+    Title   : How to get a good grade in DOS in 40 minutes a day
+    Topic   : distributed systems
+    Price   : $30
+    In stock: 0
+
+[17:43:29.158] GET http://127.0.0.1:5000/info/2
+
+  Book #2
+    Title   : RPCs for Noobs
+    Topic   : distributed systems
+    Price   : $50
+    In stock: 6
+
+[17:43:29.161] GET http://127.0.0.1:5000/info/3
+
+  Book #3
+    Title   : Xen and the Art of Surviving Undergraduate School
+    Topic   : undergraduate school
+    Price   : $15
+    In stock: 8
+
+[17:43:29.163] GET http://127.0.0.1:5000/info/4
+
+  Book #4
+    Title   : Cooking for the Impatient Undergrad
+    Topic   : undergraduate school
+    Price   : $15
+    In stock: 4
+
+[17:43:29.171] GET http://127.0.0.1:5000/info/5
+
+  Book #5
+    Title   : How to finish Project 3 on time
+    Topic   : project management
+    Price   : $25
+    In stock: 9
+
+[17:43:29.174] GET http://127.0.0.1:5000/info/6
+
+  Book #6
+    Title   : Why theory classes are so hard
+    Topic   : theory
+    Price   : $20
+    In stock: 10
+
+[17:43:29.190] GET http://127.0.0.1:5000/info/7
+
+  Book #7
+    Title   : Spring in the Pioneer Valley
+    Topic   : nature
+    Price   : $35
+    In stock: 10
+
+
+======================================================================
+  3. Purchases
+======================================================================
+[17:43:29.201] POST http://127.0.0.1:5000/purchase/2
+  bought book RPCs for Noobs  (order #160)
+[17:43:29.244] POST http://127.0.0.1:5000/purchase/2
+  bought book RPCs for Noobs  (order #161)
+[17:43:29.258] POST http://127.0.0.1:5000/purchase/3
+  bought book Xen and the Art of Surviving Undergraduate School  (order #162)
+[17:43:29.268] GET http://127.0.0.1:5000/info/2
+
+  Book #2
+    Title   : RPCs for Noobs
+    Topic   : distributed systems
+    Price   : $50
+    In stock: 4
+
+[17:43:29.273] Purchasing an unknown item (expect 404):
+[17:43:29.273] POST http://127.0.0.1:5000/purchase/99
+  purchase of item 99 FAILED (HTTP 404): Book 99 not found
+
+======================================================================
+  4. Out-of-stock scenario
+======================================================================
+[17:43:29.321] Set stock of book 4 to 2 via catalog (was 4, HTTP 200)
+[17:43:29.321] POST http://127.0.0.1:5000/purchase/4
+  bought book Cooking for the Impatient Undergrad  (order #163)
+[17:43:29.339] POST http://127.0.0.1:5000/purchase/4
+  bought book Cooking for the Impatient Undergrad  (order #164)
+[17:43:29.347] POST http://127.0.0.1:5000/purchase/4
+  purchase of item 4 FAILED (HTTP 409): Book out of stock
+[17:43:29.365] GET http://127.0.0.1:5000/info/4
+
+  Book #4
+    Title   : Cooking for the Impatient Undergrad
+    Topic   : undergraduate school
+    Price   : $15
+    In stock: 0
+
+
+======================================================================
+  5. Restock
+======================================================================
+[17:43:29.370] PUT http://127.0.0.1:4001/update/4  delta=+5
+  restocked 'Cooking for the Impatient Undergrad': stock is now 5
+
+[17:43:29.384] POST http://127.0.0.1:5000/purchase/4
+  bought book Cooking for the Impatient Undergrad  (order #166)
+[17:43:29.394] GET http://127.0.0.1:5000/info/4
+
+  Book #4
+    Title   : Cooking for the Impatient Undergrad
+    Topic   : undergraduate school
+    Price   : $15
+    In stock: 4
+
+
+======================================================================
+  6. Concurrent purchases (no overselling)
+======================================================================
+[17:43:29.410] Stock of book 1 set to 5; launching 20 simultaneous purchases
+  bought book How to get a good grade in DOS in 40 minutes a day  (order #167)
+  bought book How to get a good grade in DOS in 40 minutes a day  (order #168)
+  bought book How to get a good grade in DOS in 40 minutes a day  (order #169)
+  bought book How to get a good grade in DOS in 40 minutes a day  (order #170)
+  bought book How to get a good grade in DOS in 40 minutes a day  (order #171)
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+  purchase of item 1 FAILED (HTTP 409): Book out of stock
+
+  requests sent    : 20
+  stock available  : 5
+  successful buys  : 5
+  failed (no stock): 15
+  final stock      : 0
+  RESULT: PASS - no overselling, stock never negative
+
+
+$ C:\Python314\python.exe -B client/client.py cache-demo
+[17:43:29.688] PUT http://127.0.0.1:4001/update/1  delta=+1
+  restocked 'How to get a good grade in DOS in 40 minutes a day': stock is now 1
+
+GET info/1 HTTP 200 X-Cache=MISS 16.546 ms {'id': 1, 'title': 'How to get a good grade in DOS in 40 minutes a day', 'quantity': 1, 'price': 30, 'topic': 'distributed systems'}
+GET info/1 HTTP 200 X-Cache=HIT 14.413 ms {'id': 1, 'title': 'How to get a good grade in DOS in 40 minutes a day', 'quantity': 1, 'price': 30, 'topic': 'distributed systems'}
+POST purchase/1 HTTP 200 X-Cache=- 12.137 ms {'message': 'Book purchased successfully', 'orderId': 187, 'title': 'How to get a good grade in DOS in 40 minutes a day'}
+GET info/1 HTTP 200 X-Cache=MISS 4.014 ms {'id': 1, 'title': 'How to get a good grade in DOS in 40 minutes a day', 'quantity': 0, 'price': 30, 'topic': 'distributed systems'}
+GET info/1 HTTP 200 X-Cache=HIT 4.248 ms {'id': 1, 'title': 'How to get a good grade in DOS in 40 minutes a day', 'quantity': 0, 'price': 30, 'topic': 'distributed systems'}
+
+$ C:\Python314\python.exe -B client/client.py replicas
+CATALOG1 http://127.0.0.1:4001/info/1: {'id': 1, 'title': 'How to get a good grade in DOS in 40 minutes a day', 'quantity': 0, 'price': 30, 'topic': 'distributed systems'}
+CATALOG2 http://127.0.0.1:4002/info/1: {'id': 1, 'title': 'How to get a good grade in DOS in 40 minutes a day', 'quantity': 0, 'price': 30, 'topic': 'distributed systems'}
+ORDER1 http://127.0.0.1:3001/orders: 187 orders
+ORDER2 http://127.0.0.1:3002/orders: 187 orders
+
+$ POST /cache/clear
+HTTP 204
+$ docker stop catalog2
+permission denied while trying to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine
+
+Failover run blocked at docker stop catalog2. The outage was not induced.
+[ 1 7 : 4 6 : 2 9 . 8 5 2 ]   G E T   h t t p : / / l o c a l h o s t : 5 0 0 0 / i n f o / 2  
+  
+     B o o k   # 2  
+         T i t l e       :   R P C s   f o r   N o o b s  
+         T o p i c       :   d i s t r i b u t e d   s y s t e m s  
+         P r i c e       :   $ 5 0  
+         I n   s t o c k :   4  
+  
+ [ 1 7 : 4 6 : 3 4 . 0 3 7 ]   G E T   h t t p : / / l o c a l h o s t : 5 0 0 0 / i n f o / 3  
+  
+     B o o k   # 3  
+         T i t l e       :   X e n   a n d   t h e   A r t   o f   S u r v i v i n g   U n d e r g r a d u a t e   S c h o o l  
+         T o p i c       :   u n d e r g r a d u a t e   s c h o o l  
+         P r i c e       :   $ 1 5  
+         I n   s t o c k :   7  
+  
+ [ 1 7 : 4 6 : 3 4 . 1 9 9 ]   P O S T   h t t p : / / l o c a l h o s t : 5 0 0 0 / p u r c h a s e / 5  
+     b o u g h t   b o o k   H o w   t o   f i n i s h   P r o j e c t   3   o n   t i m e     ( o r d e r   # 3 4 1 )  
+ C A T A L O G 1   h t t p : / / l o c a l h o s t : 4 0 0 1 / i n f o / 1 :   { ' i d ' :   1 ,   ' t i t l e ' :   ' H o w   t o   g e t   a   g o o d   g r a d e   i n   D O S   i n   4 0   m i n u t e s   a   d a y ' ,   ' q u a n t i t y ' :   0 ,   ' p r i c e ' :   3 0 ,   ' t o p i c ' :   ' d i s t r i b u t e d   s y s t e m s ' }  
+ C A T A L O G 2   h t t p : / / l o c a l h o s t : 4 0 0 2 / i n f o / 1 :   { ' i d ' :   1 ,   ' t i t l e ' :   ' H o w   t o   g e t   a   g o o d   g r a d e   i n   D O S   i n   4 0   m i n u t e s   a   d a y ' ,   ' q u a n t i t y ' :   0 ,   ' p r i c e ' :   3 0 ,   ' t o p i c ' :   ' d i s t r i b u t e d   s y s t e m s ' }  
+ O R D E R 1   h t t p : / / l o c a l h o s t : 3 0 0 1 / o r d e r s :   3 4 1   o r d e r s  
+ O R D E R 2   h t t p : / / l o c a l h o s t : 3 0 0 2 / o r d e r s :   3 4 1   o r d e r s  
+ 

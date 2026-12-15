@@ -1,0 +1,12 @@
+operation,requests_per_run,runs,client_mean_ms,server_mean_ms
+Info warm,100,3,0.554079,0.045153
+Info cold,100,3,1.462718,0.921188
+Search warm,100,3,0.541903,0.045280
+Search cold,100,3,1.335071,0.779412
+Purchase,50,3,5.968670,5.137864
+Consistency hit,1,3,0.576800,0.044900
+Invalidating purchase,1,3,5.056200,4.433167
+First info after purchase,1,3,1.416800,0.802400
+Update total,1,3,47.957800,
+Pre-write invalidation,1,3,,0.814333
+Update minus pre-write call (estimate),1,3,47.143467,
