@@ -20,3 +20,10 @@ Thumbs.db
 data/
 *.csv
 *.csv.tmp
+
+# Python bytecode from client runs
+client/__pycache__/
+*.pyc
+
+# Keep the experimental results alongside the Markdown report.
+!docs/lab2/performance.csv
