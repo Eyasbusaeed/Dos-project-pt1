@@ -1,141 +1,69 @@
-# Bazar.com: A Multi-tier Online Book Store
+# Bazar.com bookstore
 
-Distributed and Operating Systems - Lab 1
+Distributed Operating Systems, Lab 2 — Replication, Caching and Consistency. The .NET 9 services communicate over HTTP. Run from the repository root with Docker Desktop in Linux container mode and Python 3 on the host.
 
-Bazar.com is a small online bookstore built from **three microservices** written in C# / ASP.NET Core (.NET 9).
-Each service runs in its own Docker container and the services talk to each other over **HTTP REST with JSON** responses.
-A Python command-line client runs on the host machine.
+| Service | Host port | Container port | Responsibility |
+|---|---:|---:|---|
+| frontend | 5000 | 5000 | Client API, shared LRU cache and round robin |
+| catalog1 | 4001 | 4000 | Catalog reads and authoritative inventory writes |
+| catalog2 | 4002 | 4000 | Catalog reads, write forwarding and recovery |
+| order1 | 3001 | 3000 | Purchases, order IDs and authoritative order log |
+| order2 | 3002 | 3000 | Purchases and replicated order log |
 
-## Architecture
+## Run the lab
 
-```
-                         +-------------------+
-   client (host) ------> |  frontend  :5000  | ---- GET /search, /info ----> +-----------------+
-   client.py             +-------------------+                               |  catalog :4000  |
-                                  |                                          |  catalog.csv    |
-                                  | POST /purchase                           +-----------------+
-                                  v                                                  ^
-                         +-------------------+   GET /info/{id}, POST /decrement/{id}|
-                         |   order    :3000  | -------------------------------------+
-                         |   orders.csv      |
-                         +-------------------+
-```
+~~~powershell
+docker compose up --build -d
+docker compose ps
+python client/client.py search "distributed systems"
+python client/client.py info 5
+python client/client.py purchase 5
+python client/client.py restock 5 1
+python client/client.py demo
+python client/client.py cache-demo
+python client/client.py replicas
+python client/bench.py
+~~~
 
-| Service | Port | Responsibility |
-|---------|------|----------------|
-| **frontend** | 5000 | Entry point for clients. `search` and `info` are forwarded to the catalog, `purchase` to the order service. Status codes and JSON are passed through; answers 503 if a backend is unreachable. |
-| **catalog** | 4000 | Owns the book data (id, title, stock quantity, price, topic). Query by topic, query by item, update price / stock, atomic stock decrement. |
-| **order** | 3000 | `purchase`: checks the book exists, atomically decrements stock in the catalog (fails if out of stock) and appends the result to a persistent order log. |
+The demo sets book 1 to five copies and launches twenty concurrent purchases. The cache demo replenishes one copy when needed, then prints headers, stock and latency. The replica check compares book responses and full order histories. The benchmark adds its own stock and records real orders. Installing matplotlib enables its optional chart.
 
-Initial catalog (10 copies each):
+To exercise failover, stop the backup and make two cold reads so each round-robin choice is exercised.
 
-| Id | Title | Topic | Price |
-|----|-------|-------|-------|
-| 1 | How to get a good grade in DOS in 40 minutes a day | distributed systems | 30 |
-| 2 | RPCs for Noobs | distributed systems | 50 |
-| 3 | Xen and the Art of Surviving Undergraduate School | undergraduate school | 15 |
-| 4 | Cooking for the Impatient Undergrad | undergraduate school | 15 |
+~~~powershell
+python client/client.py restock 1 1
+docker stop catalog2
+Invoke-RestMethod -Method Post http://localhost:5000/cache/clear
+python client/client.py info 1
+Invoke-RestMethod -Method Post http://localhost:5000/cache/clear
+python client/client.py info 1
+python client/client.py purchase 1
+docker start catalog2
+python client/client.py replicas
+docker compose logs --no-color > docs/lab2/service-logs.txt
+~~~
 
-### Concurrency
+Use `docker compose down` to stop and preserve data. For the handout's fresh-volume test, `docker compose down -v` deletes the project volumes. Then start the stack again. Within the same Compose project, primaries reuse Lab 1's catalog and order volume names. Startup adds missing seed books and preserves existing stock and prices.
 
-* All access to a CSV file happens under a single lock inside the owning service.
-* Every catalog modification is a read-modify-write executed **entirely inside that lock** (`CatalogRepository.Update`), so concurrent updates cannot overwrite each other.
-* A purchase does not "read stock, then write stock - 1" (that would be a race). The order service calls `POST /decrement/{id}` and the catalog checks and decrements stock in one atomic step, returning `409` when the stock is 0. Overselling is therefore impossible, even with many simultaneous buyers.
-* The catalog file is written to a temporary file and then moved over the real one, so a crash cannot leave a half-written file.
+## How a request is served
 
-### Persistence
+- Info and search share a bounded LRU. A miss advances the catalog round-robin counter. Purchases use an independent order counter. Reads can retry the other replica on connection failure or HTTP 503. A purchase can retry when a connection failure establishes that the first replica never received it.
+- Both catalogs read their own CSV. Catalog2 forwards writes to catalog1. Catalog1 serializes invalidation, the locked CSV mutation and the full-state push. Its atomic decrement checks stock under the same lock and returns 409 at zero. Catalog2 checks a primary recovery flag before serving info. First use after restart or a missed delivery triggers a full replay.
+- Catalog1 evicts the book on the frontend before writing. The frontend suspends cache fills for that ID until replication finishes. A generation counter rejects in-flight responses that crossed an invalidation. Search results contain immutable IDs and titles, so stock writes leave them valid.
+- Both order handlers look up the book, request an atomic decrement and send the succeeded or failed record to order1. Order1 allocates the ID and replicates the timestamped row in the same serialized append path. A missing ID or a history read on order2 triggers catch-up. Unknown books return 404.
+- The primaries are fixed. A primary outage interrupts its writes. Inventory decrement and order append are separate durable operations, so a crash between them can leave an inventory change without a matching order.
 
-* Catalog data: `catalog.csv` (`Id,Title,Quantity,Price,Topic`), created with the four books on first start.
-* Order log: `orders.csv` (`OrderId,TimestampUtc,BookId,Title,Price,Status`), status is `succeeded` or `failed`.
-* In Docker, both live in named volumes mounted at `/app/data`, so data survives container restarts (`docker compose down` keeps it; `docker compose down -v` deletes it).
+## API and configuration
 
-## REST API
+| Service | Method and path | Result |
+|---|---|---|
+| Frontend | GET /search/{topic}, GET /info/{id} | Catalog JSON and X-Cache HIT or MISS |
+| Frontend | POST /purchase/{id} | Order ID on success, 409 when exhausted |
+| Frontend | POST /invalidate/{id}, POST /cache/clear | Evict one info entry or clear the cache |
+| Frontend | GET /cache/stats | Count, capacity and lifetime hits/misses |
+| Catalog | PUT or POST /update/{id} | Set price or quantity, or apply delta. Returns the updated book and X-Invalidate-Ms |
+| Catalog | POST /decrement/{id} | Atomic check-and-decrement |
+| Order | GET /orders | Persisted order history |
 
-All responses are JSON.
+Set `CACHE_CAPACITY` before starting Compose to change the default of 100. The client accepts `--frontend` and `--catalog` or the environment variables `FRONTEND_URL` and `CATALOG_URL`. The replicas command also accepts `CATALOG1_URL`, `CATALOG2_URL`, `ORDER1_URL` and `ORDER2_URL`.
 
-### Frontend (port 5000) - the API clients use
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/search/{topic}` | Books for a topic, e.g. `/search/distributed%20systems` -> `[{"id":1,"title":"..."},{"id":2,"title":"..."}]` (empty list if none) |
-| GET | `/info/{id}` | `{"id":2,"title":"RPCs for Noobs","quantity":10,"price":50,"topic":"distributed systems"}`; 404 if unknown |
-| POST | `/purchase/{id}` | `200 {"message","orderId","title"}`; `409` out of stock; `404` unknown book; `503` backend down |
-
-### Catalog (port 4000)
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/search/{topic}` | `[{id,title}]` for the topic (case-insensitive), `[]` if none |
-| GET | `/info/{id}` | `{id,title,quantity,price,topic}`; 404 `{"message":...}` if unknown |
-| PUT or POST | `/update/{id}` | Body `{"price":n, "quantity":n, "delta":n}` (all optional, at least one). `quantity` sets stock, `delta` adds/subtracts stock. Rejected with 400 if stock would become negative. |
-| POST | `/decrement/{id}` | Atomically reduce stock by one; `409` if out of stock, `404` if unknown |
-
-### Order (port 3000)
-
-| Method | Path | Description |
-|--------|------|-------------|
-| POST | `/purchase/{id}` | Verify via catalog `GET /info/{id}`, then catalog `POST /decrement/{id}`. Logs `bought book <title>` on success. |
-| GET | `/orders` | The persistent order log |
-
-## Configuration (environment variables)
-
-| Variable | Service | Default |
-|----------|---------|---------|
-| `CatalogFilePath` | catalog | `/app/data/catalog.csv` |
-| `OrdersFilePath` | order | `/app/data/orders.csv` |
-| `CATALOG_URL` | order, frontend | `http://catalog:4000` |
-| `ORDER_URL` | frontend | `http://order:3000` |
-
-## How to run
-
-Prerequisites: Docker with Docker Compose, and Python 3 for the client (standard library only).
-
-```bash
-git clone https://github.com/Eyasbusaeed/Dos-project-pt1.git
-cd Dos-project-pt1
-
-docker compose up --build          # starts exactly 3 containers: catalog, order, frontend
-```
-
-Then, in another terminal on the host:
-
-```bash
-python3 client/client.py demo                      # scripted end-to-end demonstration
-python3 client/client.py search "distributed systems"
-python3 client/client.py info 2
-python3 client/client.py purchase 2                # prints: bought book RPCs for Noobs
-python3 client/client.py restock 2 5               # adds 5 copies (calls the catalog on :4000 directly)
-```
-
-The client uses `http://localhost:5000` (frontend) and `http://localhost:4000` (catalog, for `restock` and the demo's setup steps). Override with `--frontend URL` / `--catalog URL` or the `FRONTEND_URL` / `CATALOG_URL` environment variables.
-
-The `demo` command searches both topics, shows info for all four books, makes purchases, buys an unknown item (404), sells a book out and shows the failure, restocks, and finally fires 20 simultaneous purchases at a book with 5 copies in stock to show that exactly 5 succeed and stock never goes negative.
-
-Every component prints log messages to its console (`docker compose logs -f`), and the order service prints `bought book <title>` for every successful purchase.
-
-Stop with `Ctrl+C` or `docker compose down`.
-
-### Running without Docker (optional)
-
-```bash
-CatalogFilePath=/tmp/catalog.csv dotnet run --project src/CatalogService
-CATALOG_URL=http://localhost:4000 OrdersFilePath=/tmp/orders.csv dotnet run --project src/OrderService
-CATALOG_URL=http://localhost:4000 ORDER_URL=http://localhost:3000 dotnet run --project src/FrontendService
-```
-
-(one terminal each; requires the .NET 9 SDK).
-
-## Repository layout
-
-```
-src/CatalogService/    catalog microservice (+ Dockerfile)
-src/OrderService/      order microservice (+ Dockerfile)
-src/FrontendService/   frontend microservice (+ Dockerfile)
-client/client.py       command-line client
-docker-compose.yml     the three containers and their volumes
-docs/                  design document, sample client output (output.txt), service logs (service-logs.txt)
-```
-
-## Technologies
-
-C# / .NET 9 / ASP.NET Core Web API, Docker & Docker Compose, CSV files for storage, HTTP REST + JSON, Python 3 client.
+The benchmark times 100 hits and 100 misses per read route, 50 purchases and individual consistency probes. Setup and cache clears are outside the timed intervals. The primary measures the pre-write invalidation call directly. The report identifies the execution environment. [Measurements](docs/lab2/performance.md) · [CSV](docs/lab2/performance.csv) · [Chart](docs/lab2/performance.png) · [Client output](docs/lab2/output.txt) · [Service logs](docs/lab2/service-logs.txt)
